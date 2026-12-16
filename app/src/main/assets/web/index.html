@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1B2431">
+<title>HTTPFS</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">▤</span><h1>HTTPFS</h1></div>
+  <div class="icons">
+    <button data-act="info" title="信息">i</button>
+    <button data-act="theme" title="主题">◐</button>
+    <button data-act="setting" title="设置">⚙</button>
+  </div>
+</header>
+
+<div class="subbar">
+  <button id="refresh" title="刷新">⟳</button>
+  <span id="title">Files</span>
+  <div class="grow"></div>
+  <input id="search" placeholder="搜索当前目录">
+  <button id="more" title="更多">⋮</button>
+</div>
+
+<div class="toolbar">
+  <button id="up" title="上传文件">⬆</button>
+  <button id="updir" title="上传文件夹">🗀</button>
+  <button id="mkdir" title="新建文件夹">＋</button>
+  <div class="grow"></div>
+  <button id="sort" title="排序">≡</button>
+  <button id="zip" title="打包下载当前目录">⤓</button>
+</div>
+
+<div id="crumbs" class="crumbs"></div>
+<main id="list"></main>
+
+<div id="status">
+  <span id="vol">0 项</span>
+  <span id="conn">就绪</span>
+</div>
+
+<div id="prog" class="prog hidden">
+  <div id="bar"></div>
+  <span id="ptext">上传中</span>
+</div>
+
+<input type="file" id="picker" multiple hidden>
+<input type="file" id="pickerDir" webkitdirectory hidden>
+<script src="app.js"></script>
+</body>
+</html>

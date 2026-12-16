@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>播放</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height:100%; }
+  body { margin:0; background:#0b0e13; color:#e6ecf5; font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; overflow:hidden; }
+
+  #app { position:relative; display:flex; flex-direction:column; height:100%; background:#0b0e13; }
+
+  /* 上下两条控制栏统一风格：同一底色、同一内边距、同一按钮样式 */
+  .top, .bar {
+    display:flex; align-items:center; gap:10px;
+    padding:10px 12px; background:#0c0f14;
+    transition:opacity .22s ease; opacity:1;
+  }
+  .top { border-bottom:1px solid #1a2130; }
+  .bar { border-top:1px solid #1a2130; }
+  .nm { flex:1; min-width:0; font-size:14px; color:#e6ecf5; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .q { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+  .top button, .bar button {
+    background:#171c26; color:#9fb0c8;
+    border:1px solid #232c3d; border-radius:8px;
+    padding:6px 11px; font-size:13px; line-height:18px;
+  }
+  .top button.on { background:#4c9aff; border-color:#4c9aff; color:#fff; }
+
+  .stage { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; background:#000; touch-action:none; }
+  video { width:100%; height:100%; object-fit:contain; background:#000; display:block; }
+
+  .bar input[type=range] { flex:1; -webkit-appearance:none; height:4px; border-radius:2px; background:#232c3d; outline:none; }
+  .bar input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:14px; height:14px; border-radius:50%; background:#4c9aff; }
+  .tm { font-size:12px; color:#8a94a6; font-variant-numeric:tabular-nums; white-space:nowrap; }
+
+
+
+  /* 拖进度时的浮层提示 */
+  #hud { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); z-index:60;
+         background:rgba(0,0,0,.66); color:#fff; font-size:15px; padding:8px 16px; border-radius:10px;
+         opacity:0; transition:opacity .15s ease; pointer-events:none; font-variant-numeric:tabular-nums;
+         white-space:nowrap; }
+  #hud.on { opacity:1; }
+
+  /* 影院模式：视频铺满，两条控制栏浮在画面上下 */
+  #app.fs { width:100vw; height:100vh; height:100dvh; display:block; background:#000; }
+  #app.fs .stage { position:absolute; inset:0; display:block; }
+  #app.fs .top, #app.fs .bar {
+    position:absolute; left:0; right:0; z-index:20; border:none;
+    background:transparent; padding:12px;
+  }
+  #app.fs .top {
+    top:0; padding-top:calc(10px + env(safe-area-inset-top));
+    background:linear-gradient(180deg, rgba(0,0,0,.72), rgba(0,0,0,0));
+  }
+  #app.fs .bar {
+    bottom:0; padding-bottom:calc(10px + env(safe-area-inset-bottom));
+    background:linear-gradient(0deg, rgba(0,0,0,.78), rgba(0,0,0,0));
+  }
+  #app.fs .bar input[type=range] { height:6px; }
+  #app.fs .bar input[type=range]::-webkit-slider-thumb { width:18px; height:18px; }
+  /* 全部控件都是自己画的，视频不挂浏览器原生控件 */
+
+  /* 一条规则管两条栏：一起显示、一起消失 */
+  #app.hide .top, #app.hide .bar { opacity:0; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="top">
+    <div class="nm" id="nm">播放</div>
+    <div class="q" id="q"></div>
+  </div>
+  <div class="stage" id="stage"><video id="v" autoplay playsinline webkit-playsinline disablepictureinpicture></video></div>
+  <div class="bar">
+    <button id="pp">暂停</button>
+    <span class="tm" id="t1">0:00</span>
+    <input type="range" id="seek" min="0" max="1000" value="0" step="1">
+    <span class="tm" id="t2">--:--</span>
+    <button id="fit">适应</button>
+    <button id="fs">全屏</button>
+  </div>
+  <div id="hud"></div>
+</div>
+<script src="/files/hls.min.js"></script>
+<script>
+(function () {
+  var p = new URLSearchParams(location.search);
+  var path = p.get('path') || '';
+  var name = p.get('name') || path.split('/').pop();
+  var v = document.getElementById('v');
+  var q = document.getElementById('q');
+  var seek = document.getElementById('seek');
+  var t1 = document.getElementById('t1');
+  var t2 = document.getElementById('t2');
+  var app = document.getElementById('app');
+  var stage = document.getElementById('stage');
+  var pp = document.getElementById('pp');
+  var fsBtn = document.getElementById('fs');
+  var fitBtn = document.getElementById('fit');
+  var hud = document.getElementById('hud');
+  var TIERS = [1080, 720, 480];
+
+  var hls = null;
+  var pendingSeek = 0;
+  var dragging = false;
+  var hideTimer = null;
+  var lastTap = 0;
+  var gs = null;
+
+  document.getElementById('nm').textContent = name;
+
+  function fmt(s) {
+    if (!isFinite(s) || s < 0) return '--:--';
+    s = Math.floor(s);
+    var m = Math.floor(s / 60), r = s % 60;
+    return m + ':' + (r < 10 ? '0' + r : r);
+  }
+
+  function hudShow(txt) {
+    hud.textContent = txt;
+    hud.classList.add('on');
+    clearTimeout(hud._t);
+    hud._t = setTimeout(function () { hud.classList.remove('on'); }, 700);
+  }
+
+  function mark(h) {
+    document.querySelectorAll('#q button').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.h === String(h));
+    });
+  }
+
+  // 影院模式用自己的类，不依赖浏览器 Fullscreen API 是否被允许
+  function isCinema() { return app.classList.contains('fs'); }
+
+  function showUI() {
+    app.classList.remove('hide');
+    clearTimeout(hideTimer);
+    hideTimer = null;
+    if (!isCinema()) return;
+    hideTimer = setTimeout(function () {
+      hideTimer = null;
+      if (!dragging && !gs) app.classList.add('hide');
+    }, 3500);
+  }
+
+  function hideUI() {
+    clearTimeout(hideTimer);
+    hideTimer = null;
+    if (isCinema()) app.classList.add('hide');
+  }
+
+  function toggleUI() {
+    if (!isCinema()) return;
+    var now = Date.now();
+    if (now - (toggleUI._t || 0) < 260) return;   // 同一次点击只翻转一次
+    toggleUI._t = now;
+    if (app.classList.contains('hide')) showUI(); else hideUI();
+  }
+
+  // ---- 播放 ----
+  function seekBack() {
+    if (pendingSeek <= 0) return;
+    var t = pendingSeek;
+    var apply = function () {
+      pendingSeek = 0;
+      try { v.currentTime = t; } catch (e) {}
+      v.play().catch(function () {});
+    };
+    if (v.readyState >= 1 && v.duration > 0) apply();
+    else v.addEventListener('loadedmetadata', function once() {
+      v.removeEventListener('loadedmetadata', once);
+      apply();
+    });
+  }
+
+  function play(h) {
+    var keep = 0;
+    if (v.currentTime > 0.5 && v.duration > 0 && v.currentTime < v.duration - 0.3) keep = v.currentTime;
+    mark(h);
+    if (hls) { hls.destroy(); hls = null; }
+    pendingSeek = keep;
+
+    if (!h) {
+      v.src = '/files/raw?path=' + encodeURIComponent(path);
+      seekBack();
+      v.play().catch(function () {});
+      return;
+    }
+
+    var src = '/files/hls.m3u8?path=' + encodeURIComponent(path) + '&h=' + h;
+    if (window.Hls && window.Hls.isSupported()) {
+      hls = new window.Hls({
+        startPosition: 0,
+        maxBufferLength: 8,
+        maxMaxBufferLength: 16,
+        backBufferLength: 10,
+        manifestLoadingTimeOut: 30000,
+        manifestLoadingMaxRetry: 6,
+        levelLoadingTimeOut: 30000,
+        levelLoadingMaxRetry: 6,
+        fragLoadingTimeOut: 120000,
+        fragLoadingMaxRetry: 20,
+        fragLoadingRetryDelay: 800,
+        startFragPrefetch: false,
+        liveDurationInfinity: false
+      });
+      hls.loadSource(src);
+      hls.attachMedia(v);
+      hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
+        if (pendingSeek > 0) seekBack(); else v.play().catch(function () {});
+      });
+      hls.on(window.Hls.Events.ERROR, function (e, d) {
+        if (!d || !d.fatal) return;
+        if (d.type === 'networkError') { try { hls.startLoad(); return; } catch (x) {} }
+        if (d.type === 'mediaError') { try { hls.recoverMediaError(); return; } catch (x) {} }
+        console.warn('hls', d.type, d.details);
+      });
+    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = src;
+      seekBack();
+      v.play().catch(function () {});
+    }
+  }
+
+  function build(srcH) {
+    var list = TIERS.filter(function (h) { return !srcH || h <= srcH; });
+    q.innerHTML = '';
+    list.forEach(function (h) {
+      var b = document.createElement('button');
+      b.dataset.h = String(h);
+      b.textContent = h + 'p';
+      b.onclick = function () { play(h); };
+      q.appendChild(b);
+    });
+    var o = document.createElement('button');
+    o.dataset.h = '0';
+    o.textContent = '原文件';
+    o.onclick = function () { play(0); };
+    q.appendChild(o);
+
+    play(0);   // 默认播原文件
+  }
+
+  // ---- 进度 ----
+  v.addEventListener('timeupdate', function () {
+    t1.textContent = fmt(v.currentTime);
+    t2.textContent = fmt(v.duration);
+    if (!dragging && isFinite(v.duration) && v.duration > 0) {
+      seek.value = String(Math.round(v.currentTime / v.duration * 1000));
+    }
+  });
+  v.addEventListener('durationchange', function () { t2.textContent = fmt(v.duration); });
+  seek.addEventListener('input', function () {
+    dragging = true;
+    if (isFinite(v.duration) && v.duration > 0) t1.textContent = fmt(v.duration * seek.value / 1000);
+  });
+  seek.addEventListener('change', function () {
+    dragging = false;
+    if (isCinema()) showUI();
+    if (isFinite(v.duration) && v.duration > 0) {
+      try { v.currentTime = v.duration * seek.value / 1000; } catch (e) {}
+      v.play().catch(function () {});
+    }
+  });
+
+  // ---- 全屏 ----
+  function enterFs() {
+    app.classList.add('fs');
+    app.classList.remove('hide');
+    fsBtn.textContent = '退出';
+    showUI();
+    try {
+      var p2 = app.requestFullscreen ? app.requestFullscreen()
+             : (app.webkitRequestFullscreen ? app.webkitRequestFullscreen() : null);
+      if (p2 && p2.catch) p2.catch(function () {});
+    } catch (e) {}
+  }
+
+  function exitFs() {
+    app.classList.remove('fs');
+    app.classList.remove('hide');
+    fsBtn.textContent = '全屏';
+    clearTimeout(hideTimer);
+    hideTimer = null;
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function () {});
+      else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen();
+    } catch (e) {}
+  }
+
+  fsBtn.onclick = function () { if (isCinema()) exitFs(); else enterFs(); };
+
+  document.addEventListener('fullscreenchange', function () {
+    if (!document.fullscreenElement && isCinema()) exitFs();
+  });
+  document.addEventListener('webkitfullscreenchange', function () {
+    if (!document.webkitFullscreenElement && isCinema()) exitFs();
+  });
+
+// ---- 点一下 = 播放/暂停（同时把控件亮出来）；触摸走 touchend，鼠标走 click ----
+  stage.addEventListener('click', function () {
+    if (Date.now() - lastTap < 800) return;   // 同一次点击已经处理过
+    tapAction();
+  });
+
+  function tapAction() {
+    togglePlay();
+    if (isCinema()) showUI();
+  }
+
+  // ---- 手势：左右滑=拖进度；上下滑不拦 ----
+  stage.addEventListener('touchstart', function (e) {
+    if (e.touches.length !== 1) { gs = null; return; }
+    var t = e.touches[0];
+    gs = { x0: t.clientX, y0: t.clientY, mode: '', t0ms: Date.now(),
+           t0: v.currentTime, dur: isFinite(v.duration) ? v.duration : 0,
+           tgt: null };
+  }, { passive: true });
+
+  stage.addEventListener('touchmove', function (e) {
+    if (!gs || e.touches.length !== 1) return;
+    var t = e.touches[0];
+    var dx = t.clientX - gs.x0, dy = t.clientY - gs.y0;
+    if (!gs.mode) {
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      if (Math.abs(dy) >= Math.abs(dx)) {
+        gs.mode = 'none'; return;      // 上下滑不拦，交给系统（亮度/音量）
+      } else {
+        gs.mode = 'seek';
+        gs.dur = isFinite(v.duration) ? v.duration : 0;
+        v.pause();
+      }
+    }
+    e.preventDefault();
+    if (gs.mode !== 'seek') return;
+    var span = gs.dur;
+    var tgt = gs.t0 + (dx / window.innerWidth) * span;
+    tgt = Math.max(0, Math.min(tgt, span > 0 ? span - 0.2 : 0));
+    gs.tgt = tgt;
+    hudShow('跳到 ' + fmt(tgt));
+    if (isCinema() && app.classList.contains('hide')) showUI();
+  }, { passive: false });
+
+  function endGesture() {
+    if (gs && gs.mode === 'seek') {
+      lastTap = Date.now();
+      if (gs.tgt != null) {
+        try { v.currentTime = gs.tgt; } catch (e) {}
+        v.play().catch(function () {});
+      }
+      if (isCinema()) showUI();
+    } else if (gs && !gs.mode && Date.now() - gs.t0ms < 320) {
+      lastTap = Date.now();      // 标记这次轻点，防止随后的 click 再来一遍
+      tapAction();
+    }
+    gs = null;
+  }
+  stage.addEventListener('touchend', endGesture);
+  stage.addEventListener('touchcancel', endGesture);
+
+  // ---- 画面模式：适应 / 铺满 / 拉伸 ----
+  var FIT = [{ k: 'contain', n: '适应' }, { k: 'cover', n: '铺满' }, { k: 'fill', n: '拉伸' }];
+  var fitIdx = 0;
+  fitBtn.onclick = function () {
+    fitIdx = (fitIdx + 1) % FIT.length;
+    v.style.objectFit = FIT[fitIdx].k;
+    fitBtn.textContent = FIT[fitIdx].n;
+    if (isCinema()) showUI();
+  };
+
+  function togglePlay() {
+    if (v.paused) v.play().catch(function () {}); else v.pause();
+    if (isCinema()) showUI();
+  }
+  pp.onclick = function () { togglePlay(); };
+  v.addEventListener('play', function () { pp.textContent = '暂停'; });
+  v.addEventListener('pause', function () { pp.textContent = '播放'; });
+
+  // 影院模式下有操作就重新计时
+  app.addEventListener('mousemove', function () {
+    if (isCinema() && !app.classList.contains('hide')) showUI();
+  });
+
+  fetch('/files/api/media?path=' + encodeURIComponent(path))
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      build(d && d.h ? d.h : 0);
+    })
+    .catch(function () { build(0); });
+})();
+</script>
+</body>
+</html>
